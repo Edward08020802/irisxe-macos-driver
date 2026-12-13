@@ -1,0 +1,104 @@
+diff --git a/visa/iga/IGALibrary/IR/SWSBSetter.cpp b/visa/iga/IGALibrary/IR/SWSBSetter.cpp
+index bce8e8d..e6cc6e1 100644
+--- a/visa/iga/IGALibrary/IR/SWSBSetter.cpp
++++ b/visa/iga/IGALibrary/IR/SWSBSetter.cpp
+@@ -276,6 +276,9 @@ void SWSBAnalyzer::calculateDependence(DepSet &currDep,
+ 
+       if (dep && (dep->getDepType() == DEP_TYPE::WRITE_ALWAYS_INTERFERE ||
+                   dep->getDepType() == DEP_TYPE::READ_ALWAYS_INTERFERE)) {
++        if (dep->getInstruction()->getMaskCtrl() == MaskCtrl::NOMASK &&
++            currInst.getMaskCtrl() != MaskCtrl::NOMASK)
++          m_depOnNoMaskProducer = true;
+         // force to sync with dep
+         if (dep->getDepClass() == DEP_CLASS::OUT_OF_ORDER) {
+           setSbidDependency(*dep, currInst, needSyncForShootDownInst,
+@@ -354,6 +357,9 @@ void SWSBAnalyzer::calculateDependence(DepSet &currDep,
+           checkAccFlagRAW(isRAW, currDep, *dep);
+ 
+         if (isWAR || isWAW || isRAW || isWAW_out_of_order) {
++          if (dep->getInstruction()->getMaskCtrl() == MaskCtrl::NOMASK &&
++              currInst.getMaskCtrl() != MaskCtrl::NOMASK)
++            m_depOnNoMaskProducer = true;
+           if (dep->getBitSet().empty()) {
+             m_errorHandler.reportWarning(
+                 currInst.getPC(), "Dependency in bucket with no bits set");
+@@ -1270,7 +1276,11 @@ void SWSBAnalyzer::postProcessRemoveRedundantSync() {
+         // if the sync has sbid set, it could be the reserved sbid for shoot
+         // down instructions, we should keep it. Otherwise if the its sbid
+         // is the same as current's instrcutions' sbid.set, we can remove it.
+-        if(cur_swsb.hasToken() && cur_swsb.tokenType == SWSB::TokenType::SET) {
++        // Wa_1407528679: a masked instruction may be shot down and then
++        // never sync on its own sbid, so keep the sync in that case.
++        if (cur_swsb.hasToken() && cur_swsb.tokenType == SWSB::TokenType::SET &&
++            (!needNoMaskProducerWa() ||
++             inst->getMaskCtrl() == MaskCtrl::NOMASK)) {
+           if (sync_swsb.hasToken() &&
+               sync_swsb.tokenType != SWSB::TokenType::SET &&
+               sync_swsb.sbid == cur_swsb.sbid) {
+@@ -1567,6 +1577,7 @@ void SWSBAnalyzer::run() {
+       // and the list of DepSet where this SBID comes from
+       activeSBIDsTy activeSBIDs;
+       bool needSyncForShootDown = false;
++      m_depOnNoMaskProducer = false;
+       // Calculates dependence between this instruction dependencies and
+       // previous ones.
+       calculateDependence(*input, swsb, *inst, activeSBIDs,
+@@ -1587,6 +1598,36 @@ void SWSBAnalyzer::run() {
+       else
+         processactiveSBIDs(swsb, input, bb, instIter, activeSBIDs);
+ 
++      // Wa_1407528679: carry dependencies on NoMask producers in NoMask
++      // sync.nop instructions instead of on this masked instruction, so they
++      // are resolved even when this instruction is shot down. sync does not
++      // advance the in-order counter, so distances stay valid. Distance and
++      // token go in separate syncs so each SWSB is encodable.
++      if (m_depOnNoMaskProducer && needNoMaskProducerWa() &&
++          inst->getMaskCtrl() != MaskCtrl::NOMASK && swsb.hasSWSB() &&
++          first_inst_in_dpas_macro == instList.end() &&
++          !inst->getSWSB().hasSpecialToken()) {
++        if (swsb.hasDist()) {
++          SWSB d(swsb.distType, SWSB::TokenType::NOTOKEN, swsb.minDist, 0);
++          bb->insertInstBefore(instIter, m_kernel.createSyncNopInstruction(d));
++          swsb.distType = SWSB::DistType::NO_DIST;
++          swsb.minDist = 0;
++        }
++        if (swsb.hasToken() && swsb.tokenType != SWSB::TokenType::SET) {
++          SWSB t(SWSB::DistType::NO_DIST, swsb.tokenType, 0, swsb.sbid);
++          Instruction *s = m_kernel.createSyncNopInstruction(t);
++          bb->insertInstBefore(instIter, s);
++          auto it = m_IdToDepSetMap.find(swsb.sbid);
++          if (it != m_IdToDepSetMap.end()) {
++            it->second.first->addSrcDepInsts(s);
++            it->second.first->getCompanion()->addSrcDepInsts(s);
++            it->second.second->addSrcDepInsts(s);
++          }
++          swsb.tokenType = SWSB::TokenType::NOTOKEN;
++          swsb.sbid = 0;
++        }
++      }
++
+       // Need to set SBID
+       if (output->getDepClass() == DEP_CLASS::OUT_OF_ORDER) {
+         InstList::iterator insertPoint = instIter;
+diff --git a/visa/iga/IGALibrary/IR/SWSBSetter.hpp b/visa/iga/IGALibrary/IR/SWSBSetter.hpp
+index 3ff766c..054f72b 100644
+--- a/visa/iga/IGALibrary/IR/SWSBSetter.hpp
++++ b/visa/iga/IGALibrary/IR/SWSBSetter.hpp
+@@ -288,6 +288,17 @@ private:
+ 
+   // Set from EncoderOpts::autoDepPreserveInsts
+   bool m_preserveInsts = false;
++
++  // Wa_1407528679 (Gfx12 EU fusion): a fused EU may run a block with all
++  // channels disabled, executing NoMask instructions while shooting down
++  // masked ones. A masked instruction must therefore not carry the SWSB that
++  // resolves a dependency on a NoMask producer; a NoMask sync.nop carries it.
++  // Set by calculateDependence for the current instruction.
++  bool m_depOnNoMaskProducer = false;
++  bool needNoMaskProducerWa() const {
++    Platform p = m_kernel.getModel().platform;
++    return p >= Platform::XE && p < Platform::XE2;
++  }
+ };
+ } // namespace iga
+ #endif
