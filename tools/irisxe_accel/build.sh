@@ -34,6 +34,8 @@ nm -arch x86_64 -gU /System/Library/Kernels/kernel | awk '{print $3}' > "$TMP/ha
 [ -f "$LILUKEXT" ] && nm -gU "$LILUKEXT" | awk '{print $3}' >> "$TMP/have" || echo "warning: $LILUKEXT missing, Lilu symbols unchecked"
 sort -u "$TMP/have" -o "$TMP/have"
 nm -u "$OUT/IrisXeAccel.kext/Contents/MacOS/IrisXeAccel" | sort -u > "$TMP/need"
+# without a Lilu.kext binary, leave Lilu's own symbols (KernelPatcher::, LiluAPI::, _lilu*) out of the check
+[ -f "$LILUKEXT" ] || { grep -v -E '^(__ZN13KernelPatcher|__ZNK13KernelPatcher|__ZN7LiluAPI|_lilu)' "$TMP/need" > "$TMP/need2" || true; mv "$TMP/need2" "$TMP/need"; }
 missing=$(comm -23 "$TMP/need" "$TMP/have")
 if [ -n "$missing" ]; then echo "UNRESOLVED imports:"; echo "$missing" | c++filt; exit 1; fi
-echo "imports: $(wc -l < "$TMP/need" | tr -d ' ') symbols, all resolved (kernel + Lilu)"
+echo "imports: $(wc -l < "$TMP/need" | tr -d ' ') symbols, all resolved (kernel$([ -f "$LILUKEXT" ] && echo " + Lilu"))"

@@ -1,7 +1,10 @@
 #!/bin/sh
-# IrisXe compiler-plugin installer (milestone 8). RUN WITH: sudo sh do-install.sh
-# PREREQUISITE (IrisXe TEST OpenCore config): SIP off + authenticated-root off (csr-active-config=ff0f0000) and
-# amfi_get_out_of_my_way=1 in boot-args. Boot IrisXe TEST, then run this.
+# IrisXe compiler-plugin installer (milestone 8). RUN WITH: sudo sh do-install.sh   (./install.sh install plugin runs it)
+# PREREQUISITE (OpenCore config): SIP off + authenticated-root off (csr-active-config=ff0f0000) and
+# amfi_get_out_of_my_way=1 in boot-args, already booted with them. Then run this.
+# Environment: IRISXE_PLUGIN_SRC = folder with the built libMTLIGCCompilerPlugin.dylib + libxlat.dylib (default
+# build/irisxe_plugin of this repository), IRISXE_BACKUP_DIR = where an off-volume copy of Apple's plugin is kept
+# (default build/plugin_backup), NO_REBOOT=1 = do not reboot at the end.
 #
 # Layout (why): Apple's libMTLIGCCompilerPlugin.dylib finds its backend libigc.dylib by dladdr(self) + string-
 # replacing "libMTLIGCCompilerPlugin.dylib"->"libigc.dylib" in its OWN path. So the original must keep that exact
@@ -11,14 +14,16 @@
 # volume, edit it, and bless a new snapshot. Reversible with rollback.sh.
 set -e
 
-SRC=$HOME/IrisXeMetal/build/irisxe_plugin
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+SRC=${IRISXE_PLUGIN_SRC:-$ROOT/build/irisxe_plugin}
+BACKUP_DIR=${IRISXE_BACKUP_DIR:-$ROOT/build/plugin_backup}
 MNT=/System/Volumes/Update/mnt1
 REL=System/Library/Extensions/AppleIntelGraphicsShared.bundle/Contents/MacOS
 
 [ "$(id -u)" = 0 ] || { echo "run as root: sudo sh $0"; exit 1; }
 
 echo "== 0. preflight =="
-csrutil authenticated-root status 2>/dev/null | grep -qi disabled || { echo "!! authenticated-root NOT disabled — boot IrisXe TEST first"; exit 1; }
+csrutil authenticated-root status 2>/dev/null | grep -qi disabled || { echo "!! authenticated-root NOT disabled: boot with csr-active-config=ff0f0000 first (./install.sh opencore sets it)"; exit 1; }
 [ -f "$SRC/libMTLIGCCompilerPlugin.dylib" ] || { echo "missing $SRC/libMTLIGCCompilerPlugin.dylib"; exit 1; }
 [ -f "$SRC/libxlat.dylib" ] || { echo "missing $SRC/libxlat.dylib"; exit 1; }
 
@@ -45,7 +50,8 @@ else
   cp -X "$PLUG" "$BUNDLE/libMTLIGCCompilerPlugin.orig.dylib"   # keep a backup for rollback
 fi
 # One-time off-volume backup of Apple's code (only if we don't already have a plausible one).
-[ -f $HOME/Desktop/libMTLIGCCompilerPlugin.APPLE-ORIG.dylib ] || cp -X "$APPLE_SRC" $HOME/Desktop/libMTLIGCCompilerPlugin.APPLE-ORIG.dylib 2>/dev/null || true
+mkdir -p "$BACKUP_DIR"
+[ -f "$BACKUP_DIR/libMTLIGCCompilerPlugin.APPLE-ORIG.dylib" ] || cp -X "$APPLE_SRC" "$BACKUP_DIR/libMTLIGCCompilerPlugin.APPLE-ORIG.dylib" 2>/dev/null || true
 echo "   Apple original source: $APPLE_SRC"
 
 echo "== 3. build irisxe_real/ (original under its REAL name + libigc beside it) =="
@@ -75,6 +81,10 @@ if ! bless --folder "$MNT/System/Library/CoreServices" --bootefi --create-snapsh
   echo "!! bless failed — NOT rebooting (old snapshot still boots; change inactive). Investigate."; exit 1
 fi
 
+if [ "${NO_REBOOT:-0}" = 1 ]; then
+  sync; diskutil unmount "$MNT" >/dev/null 2>&1 || true
+  echo "== DONE. Reboot to use the new snapshot. =="; exit 0
+fi
 echo "== DONE. Rebooting in 6s (Ctrl-C to cancel). =="
 sync; sleep 6
 reboot
