@@ -55,6 +55,8 @@ untouched system snapshot.
 
 ## Status (development paused on 2026-11-07, when the test laptop was replaced)
 
+The end result, what blocks it and how to continue: **[docs/STATUS.md](docs/STATUS.md)**.
+
 - Kernel bring-up is done and stable: Apple's accelerator starts on Gen12 with host-side execlists (no GuC).
 - The full Metal user-space stack comes up on the Iris Xe. Test apps render (VS/PS translated by the plugin),
   compute passes long GPU stress runs, and GPU clocks reach full speed (fixed 2026-10-31).
@@ -66,7 +68,7 @@ untouched system snapshot.
   accelerator it hangs. The driver therefore runs headless (`irisxe-headless=1`): the screen stays on the firmware
   framebuffer and WindowServer, the Dock and normal apps do not use the GPU.
 - Open bug: some real-app workloads (the Vision framework) freeze the whole machine, even while the GPU is idle.
-  The bisection notes are in `docs/PLAN.md`.
+  What is known about it: `docs/STATUS.md`.
 
 ## Layout
 
@@ -83,6 +85,7 @@ untouched system snapshot.
 | `tools/kcdump.py`, `tools/kext.py`, `tools/metallib.py`, `tools/oclbin.py`, `tools/igcreply.py`, `tools/dsc_extract.c` | reverse-engineering helpers (read kernel collections, metallibs, IGC binaries, the dyld cache) |
 | `tools/compat/` | tiny shims so IGA builds on macOS |
 | `patches/iga/` | patch for Intel's IGA (SWSB workaround), base commit in `BASE_COMMIT` |
+| `docs/STATUS.md` | end result, blockers, how to continue |
 | `docs/PLAN.md` | design, findings and the full history |
 
 ## Building
